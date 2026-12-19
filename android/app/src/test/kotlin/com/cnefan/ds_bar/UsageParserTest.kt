@@ -164,4 +164,48 @@ class UsageParserTest {
         assertEquals("¥", Fmt.currencySymbol("CNY"))
         assertEquals("$", Fmt.currencySymbol("USD"))
     }
+
+    /**
+     * 回归：按 key 的今日费用必须从今日窗口汇总，不能按月导出的 utc_date 过滤。
+     *
+     * 真实事故（2026-12-19 实测）：本月导出最新只到 12-18，不含当天；
+     * 用月导出的行按 utc_date==今天过滤，结果每个 key 的今日永远是 0.00，
+     * 而顶部「今日」用的是今日窗口，显示 ¥10.33 —— 两者对不上。
+     * 今日窗口返回的行里含 UTC 前一天（北京时间 00:00–08:00）的记录，必须全部计入。
+     */
+    @Test
+    fun `按 key 今日费用来自今日窗口且不按 utc_date 过滤`() {
+        val todayUtc = "2026-12-19"
+        // 今日窗口（本地 0 点 → 现在）导出的行：既有 12-18 的行（本地凌晨），
+        // 也有 12-19 的行。窗口本身已经按本地时间切好，不能再按 utc_date 过滤。
+        val todayWindowRows = listOf(
+            UsageParser.CsvRow("2026-12-18", "Ethan", "deepseek-chat", "output_tokens", 1000000, 0.000004),
+            UsageParser.CsvRow("2026-12-19", "Ethan", "deepseek-chat", "input_cache_hit_tokens", 10000000, 0.00000002),
+            UsageParser.CsvRow("2026-12-19", "Ethan", "deepseek-chat", "request_count", 2, 0.0),
+            UsageParser.CsvRow("2026-12-19", "Harness", "deepseek-chat", "output_tokens", 500000, 0.000004),
+        )
+        // 月导出（不含今天，真实实测里 12-19 的月导出最新只到 12-18）
+        val monthRows = listOf(
+            UsageParser.CsvRow("2026-12-17", "Ethan", "deepseek-chat", "output_tokens", 900000, 0.000004),
+        )
+
+        val ethanToday = UsageParser.summarizeTodayWindow(todayWindowRows, "Ethan")
+        assertEquals("12-18 的 4.0 + 12-19 的 0.2", 4.2, ethanToday.cost, 1e-9)
+        assertEquals(2L, ethanToday.requests)
+        assertEquals(1000000L + 10000000L, ethanToday.tokens)
+
+        val harnessToday = UsageParser.summarizeTodayWindow(todayWindowRows, "Harness")
+        assertEquals(2.0, harnessToday.cost, 1e-9)
+
+        // 月导出按 utc_date==今天 过滤会得到 0 —— 这正是原来的 bug 表现
+        val fromMonthExport = UsageParser.summarizeRows(monthRows, todayUtc, "Ethan")
+        assertEquals(0.0, fromMonthExport.today.cost, 1e-9)
+
+        // 各 key 今日之和 = 今日窗口全部行之和（与顶部「今日」同口径）
+        val perKeySum = UsageParser.summarizeTodayWindow(todayWindowRows, "Ethan").cost +
+            UsageParser.summarizeTodayWindow(todayWindowRows, "Harness").cost
+        val topToday = UsageParser.summarizeRows(todayWindowRows, todayUtc, null).month.cost
+        assertEquals(6.2, perKeySum, 1e-9)
+        assertEquals(topToday, perKeySum, 1e-9)
+    }
 }

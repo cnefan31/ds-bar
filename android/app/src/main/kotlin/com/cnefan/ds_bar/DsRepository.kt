@@ -329,9 +329,12 @@ class DsRepository(private val context: Context) {
         }
         out.put("days", dayArr)
 
-        // 今日（本地时区 0 点起），走 export 窗口；失败不阻断整页
+        // 今日（本地时区 0 点起），走 export 窗口；失败不阻断整页。
+        // 这里取到的行同时用于「按 key 的今日」，避免两处口径漂移。
+        var todayRows: List<UsageParser.CsvRow>? = null
         try {
-            val today = fetchTodayUsage()
+            todayRows = fetchTodayWindowRows()
+            val today = UsageParser.summarizeRows(todayRows, utcToday(), null).month
             out.put("today", today.toJson())
         } catch (e: DsException) {
             out.put("todayError", JSONObject().put("code", e.code).put("message", e.message ?: ""))
@@ -349,6 +352,12 @@ class DsRepository(private val context: Context) {
             keys.forEach { entry -> if (names.none { it == entry.name }) names.add(entry.name) }
             for (name in names) {
                 val summary = UsageParser.summarizeRows(rows, todayUtc, name)
+                // 今日费用必须从今日窗口汇总：本月导出并不包含当天数据
+                // （实测 2026-12-19 的月导出最新只到 12-18），
+                // 用月导出按 utc_date==今天 过滤会永远是 0。
+                val todayBucket = todayRows?.let {
+                    UsageParser.summarizeTodayWindow(it, name)
+                } ?: UsageBucket()
                 val configured = keys.firstOrNull { it.name == name }
                 val modelArr2 = JSONArray()
                 summary.models.forEach { m ->
@@ -360,7 +369,7 @@ class DsRepository(private val context: Context) {
                         .put("configuredId", configured?.id ?: JSONObject.NULL)
                         .put("hasKey", configured != null)
                         .put("month", summary.month.toJson())
-                        .put("today", summary.today.toJson())
+                        .put("today", todayBucket.toJson())
                         .put("models", modelArr2)
                 )
             }
@@ -374,8 +383,8 @@ class DsRepository(private val context: Context) {
         return out
     }
 
-    /** 今日用量：export 接口的本地时区窗口（今天 0 点 → 下一个整点）。 */
-    private fun fetchTodayUsage(): UsageBucket {
+    /** 今日用量窗口（本地时区 0 点 → 下一个整点）导出的 CSV 行。 */
+    private fun fetchTodayWindowRows(): List<UsageParser.CsvRow> {
         val cal = Calendar.getInstance()
         cal.set(Calendar.HOUR_OF_DAY, 0)
         cal.set(Calendar.MINUTE, 0)
@@ -385,8 +394,7 @@ class DsRepository(private val context: Context) {
         val nowSec = System.currentTimeMillis() / 1000
         val nextHour = ((nowSec + 3599) / 3600) * 3600
         val end = maxOf(nextHour, start + 3600)
-        val rows = fetchExportRows(start, end)
-        return UsageParser.summarizeRows(rows, utcToday(), null).month
+        return fetchExportRows(start, end)
     }
 
     private fun fetchMonthExportRows(): List<UsageParser.CsvRow> {

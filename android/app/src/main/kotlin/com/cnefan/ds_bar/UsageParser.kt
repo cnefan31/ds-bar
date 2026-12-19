@@ -272,6 +272,22 @@ object UsageParser {
 
     class KeyUsageSummary(val month: UsageBucket, val today: UsageBucket, val models: List<ModelUsage>)
 
+    /**
+     * 今日窗口（本地 0 点到现在）导出的行，按 key 汇总成一个桶。
+     *
+     * 注意：今日窗口返回的行里含 UTC 前一天的记录（北京时间 00:00–08:00 的行
+     * utc_date 是昨天），所以这里**不能**再按 utc_date 过滤，必须全部计入；
+     * 这与顶层「今日」用 summarizeRows(...).month 的口径一致。
+     */
+    fun summarizeTodayWindow(rows: List<CsvRow>, keyName: String): UsageBucket {
+        val bucket = UsageBucket()
+        for (row in rows) {
+            if (row.apiKeyName != keyName) continue
+            bucket.addTokens(row.type, row.amount, row.price)
+        }
+        return bucket
+    }
+
     fun distinctKeyNames(rows: List<CsvRow>): List<String> {
         val seen = LinkedHashSet<String>()
         rows.forEach { if (it.apiKeyName.isNotBlank()) seen.add(it.apiKeyName) }
